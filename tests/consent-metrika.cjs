@@ -98,6 +98,33 @@ async function allow(page) {
     await context.close();
   });
 
+  const adUrl = indexUrl + "?utm_source=yandex&utm_medium=cpc&utm_campaign=hudwagen_search_oct&etext=opaque&yclid=test-123";
+  await check("Direct landing removes etext only after consent and keeps the anchor", async () => {
+    const { context, page, requests } = await setup();
+    await page.goto(adUrl + "#terms");
+    assert.equal(requests.length, 0);
+    await allow(page);
+    assert.equal(page.url(), adUrl.replace("&etext=opaque", "") + "#terms");
+    assert.equal((await calls(page, "hit"))[0][2], adUrl.replace("&etext=opaque", ""));
+    await context.close();
+  });
+
+  await check("consent on the next page recovers Direct without tagging links", async () => {
+    const { context, page, requests } = await setup();
+    await page.goto(adUrl);
+    await page.evaluate(() => location.assign("/poleznoe/"));
+    await page.waitForURL(indexUrl + "poleznoe/");
+    assert.equal(requests.length, 0);
+    await allow(page);
+    const hit = new URL((await calls(page, "hit"))[0][2]);
+    assert.equal(hit.pathname, "/poleznoe/");
+    assert.equal(hit.searchParams.get("yclid"), "test-123");
+    assert.equal(hit.searchParams.get("utm_campaign"), "hudwagen_search_oct");
+    assert.equal(hit.searchParams.has("etext"), false);
+    assert.equal(page.url(), indexUrl + "poleznoe/");
+    await context.close();
+  });
+
   await check("allowed UTM and yclid survive sanitized hit", async () => {
     const { context, page } = await setup();
     await page.goto(`${indexUrl}?utm_source=%D1%8F%D0%BD%D0%B4%D0%B5%D0%BA%D1%81&utm_medium=cpc&yclid=abc-123`);

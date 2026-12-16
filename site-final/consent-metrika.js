@@ -22,7 +22,7 @@
   let expiryTimer;
   let loadTimer;
   let initialized = false;
-  let statusText = "Аналитика выключена до вашего разрешения.";
+  let statusText = "";
   const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel(key) : null;
 
   function setStatus(text) {
@@ -89,12 +89,13 @@
     } catch { /* HttpOnly and third-party cookies cannot be cleared here. */ }
   }
 
-  function safeUrl() {
+  function safeUrl(inherited = null) {
     if (!safePath) return null;
     const url = new URL(safePath, location.origin);
-    const input = new URLSearchParams(location.search);
+    const input = inherited || new URLSearchParams(location.search);
     // Fail closed on unknown query parameters: Metrika and Webvisor may inspect location.href.
     for (const [name, value] of input) {
+      if (name === "etext") continue;
       if (name === "_ym_debug" && value === "2") {
         // Official debugger flag is safe; omit it from the recorded page URL.
         continue;
@@ -109,6 +110,16 @@
           !/@|\+?\d[\d .()-]{7,}/.test(value)) {
         url.searchParams.append(name, value);
       } else return null;
+    }
+    // Remove the opaque Direct parameter before any third-party script runs.
+    if (!inherited && input.has("etext")) {
+      input.delete("etext");
+      const query = input.toString();
+      try {
+        history.replaceState(history.state, "", safePath + (query ? "?" + query : "") + location.hash);
+      } catch {
+        return null;
+      }
     }
     return url.href;
   }
@@ -156,13 +167,29 @@
     cleanCookies();
   }
 
-  function start() {
+  function previousCampaign() {
+    // Read only after opt-in. Never store click IDs or decorate internal links.
+    if (!document.referrer) return null;
+    try {
+      const previous = new URL(document.referrer);
+      const params = previous.searchParams;
+      if (previous.origin !== location.origin ||
+          params.get("utm_source") !== "yandex" || params.get("utm_medium") !== "cpc" ||
+          !(params.get("utm_campaign") || params.get("yclid"))) return null;
+      return safeUrl(params);
+    } catch {
+      return null;
+    }
+  }
+
+  function start(firstConsent = false) {
     if (started || revoked || readChoice() !== "allow") return;
-    const url = safeUrl();
+    let url = safeUrl();
     if (!url) {
       setStatus("На этом адресе аналитика не запускается: дополнительные параметры не разрешены. Для проверки откройте главную без параметров.");
       return; // Unknown/sensitive query values may be read by the library itself.
     }
+    if (firstConsent && !location.search) url = previousCampaign() || url;
     protectInputs();
     inputObserver = new MutationObserver(records => {
       for (const record of records) for (const node of record.addedNodes) protectInputs(node);
@@ -220,14 +247,14 @@
   function showPanel() {
     if (panel) { panel.hidden = false; panel.querySelector("button").focus(); return; }
     const style = document.createElement("style");
-    style.textContent = `.analytics-choice{position:fixed;z-index:9999;inset:auto 12px 12px;max-width:560px;margin:auto;padding:18px;border:1px solid #777;border-radius:12px;background:#fff;color:#222;box-shadow:0 8px 32px #0003;font:16px/1.45 system-ui,sans-serif}.analytics-choice p{margin:0 0 12px}.analytics-choice a{color:#174e9c;text-decoration:underline}.analytics-choice-actions{display:flex;flex-wrap:wrap;gap:9px}.analytics-choice button,.analytics-settings{font:inherit;cursor:pointer}.analytics-choice button{padding:9px 12px;border:1px solid #444;border-radius:7px;background:#fff;color:#222}.analytics-choice button:focus-visible,.analytics-choice a:focus-visible,.analytics-settings:focus-visible{outline:3px solid #174e9c;outline-offset:2px}@media(max-width:480px){.analytics-choice{font-size:14px;inset:auto 8px 8px}}`;
+    style.textContent = `.analytics-choice{position:fixed;z-index:9999;inset:auto 12px 12px;max-width:510px;margin:auto;padding:12px;box-sizing:border-box;max-height:70vh;overflow:auto;border:1px solid #777;border-radius:12px;background:#fff;color:#222;box-shadow:0 8px 32px #0003;font:14px/1.35 system-ui,sans-serif}.analytics-choice p{margin:0 0 8px;font:inherit;color:inherit}.analytics-choice p:empty{display:none}.analytics-choice a{color:#174e9c;text-decoration:underline}.analytics-choice-actions{display:flex;flex-wrap:wrap;gap:9px}.analytics-choice button,.analytics-settings{font:inherit;cursor:pointer}.analytics-choice button{min-height:44px;flex:1 1 0;padding:6px;border:1px solid #444;border-radius:7px;background:#fff;color:#222}.analytics-choice button:focus-visible,.analytics-choice a:focus-visible,.analytics-settings:focus-visible{outline:3px solid #174e9c;outline-offset:2px}@media(max-width:480px){.analytics-choice{font-size:13px;inset:auto 8px max(8px,env(safe-area-inset-bottom))}}`;
     if (document.querySelector(".contact-dock")) style.textContent += "@media(max-width:700px){.analytics-choice{bottom:76px}}";
     document.head.appendChild(style);
     panel = document.createElement("section");
     panel.className = "analytics-choice";
     panel.setAttribute("role", "region");
     panel.setAttribute("aria-label", "Выбор аналитики");
-    panel.innerHTML = `<p>Разрешаете Яндекс Метрику для анализа посещений, рекламы, кликов, прокрутки и записи действий без ввода текста? До выбора она не загружается. <a href="${config.notice}">Условия и текст согласия</a>.</p><div class="analytics-choice-actions"><button type="button" data-choice="allow">Разрешить аналитику</button><button type="button" data-choice="deny">Без аналитики</button></div><p class="analytics-status" role="status"></p><p class="analytics-error" hidden role="status">Не удалось сохранить выбор. На этой странице аналитика выключена; перед следующим посещением проверьте выбор снова.</p>`;
+    panel.innerHTML = `<p>Разрешить Яндекс Метрике анализ визитов и рекламы, запись кликов и прокрутки без ввода текста? <a href="${config.notice}">Условия согласия</a>.</p><div class="analytics-choice-actions"><button type="button" data-choice="allow">Разрешить аналитику</button><button type="button" data-choice="deny">Без аналитики</button></div><p class="analytics-status" role="status"></p><p class="analytics-error" hidden role="status">Не удалось сохранить выбор. На этой странице аналитика выключена; перед следующим посещением проверьте выбор снова.</p>`;
     setStatus(statusText);
     panel.addEventListener("click", event => {
       const button = event.target.closest("button[data-choice]");
@@ -243,7 +270,7 @@
       if (choice === "allow") {
         clearFallbackDenied();
         if (started || revoked) location.reload();
-        else start();
+        else start(true);
       } else if (started) location.reload();
     });
     document.body.appendChild(panel);
